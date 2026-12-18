@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini-SIEM — Analisador de Logs</title>
+<meta name="description" content="Cole ou envie logs de autenticação e detecte força bruta, enumeração de usuários, sucesso após falhas e acesso de madrugada.">
+<style>
+  /* ============================================================
+     MINI-SIEM :: console SOC operacional
+     Verde fósforo sobre preto, mono em tudo, borda reta.
+     Sem glass, sem neon roxo, sem gradiente futurista genérico:
+     cara de terminal de verdade, denso e técnico.
+     ============================================================ */
+  :root{
+    --bg:#020402; --bg-2:#040804;
+    --painel:#050a05; --painel-2:#071007; --cabeca:#0a180b;
+    --borda:#1c4423; --borda-forte:#2e6b38; --borda-fraca:#122b16;
+    --fosforo:#33ff66; --fosforo-claro:#8dffab; --fosforo-dim:#1fae4a;
+    --texto:#b9e8c2; --muted:#6fa87c; --muted-2:#4a7a56;
+    --ambar:#ffb000; --ip:#ffd479;
+    --critico:#ff3131; --alto:#ff9500; --medio:#ffe600; --baixo:#00d5ff;
+    --ok:#33ff66;
+    --mono:ui-monospace,"Cascadia Code","JetBrains Mono",Consolas,
+           "DejaVu Sans Mono","SF Mono",Menlo,monospace;
+  }
+  *{box-sizing:border-box; border-radius:0 !important}
+  html{scroll-behavior:smooth; background:var(--bg)}
+  body{
+    margin:0; font-family:var(--mono); font-size:14px; color:var(--texto);
+    line-height:1.55; min-height:100vh; background-color:var(--bg);
+    background:
+      radial-gradient(1100px 420px at 50% -8%, rgba(51,255,102,.055), transparent 62%),
+      linear-gradient(180deg,var(--bg-2),var(--bg) 320px);
+    -webkit-font-smoothing:antialiased;
+  }
+  /* vinheta CRT + brilho fósforo bem contido */
+  body::before{
+    content:""; position:fixed; inset:0; pointer-events:none; z-index:49;
+    background:radial-gradient(ellipse 105% 90% at 50% 45%,
+      transparent 62%, rgba(0,0,0,.42) 100%);
+  }
+  /* scanlines sutis de monitor de tubo */
+  body::after{
+    content:""; position:fixed; inset:0; pointer-events:none; z-index:50;
+    background:repeating-linear-gradient(0deg,
+      rgba(0,0,0,.20) 0 1px, transparent 1px 3px);
+    opacity:.38;
+  }
+  ::selection{background:var(--fosforo); color:#021207}
+  ::-webkit-scrollbar{width:10px; height:10px}
+  ::-webkit-scrollbar-track{background:#030603}
+  ::-webkit-scrollbar-thumb{background:#1c4423; border:2px solid #030603}
+  ::-webkit-scrollbar-thumb:hover{background:var(--fosforo-dim)}
+  .wrap{position:relative; max-width:1240px; margin:0 auto; padding:18px 20px 44px}
+  a{color:var(--fosforo); text-decoration:underline; text-underline-offset:3px}
+  a:hover{background:var(--fosforo); color:#021207; text-decoration:none}
+  code{font-family:var(--mono); font-size:.95em; color:var(--fosforo-claro)}
+  :focus-visible{outline:1px solid var(--fosforo); outline-offset:2px}
+
+  /* ---------- barra de status do terminal ---------- */
+  .termbar{
+    display:flex; flex-wrap:wrap; gap:6px 18px; align-items:center;
+    justify-content:space-between; padding:7px 12px; margin-bottom:22px;
+    border:1px solid var(--borda); background:var(--cabeca);
+    font-size:.76rem; letter-spacing:.06em; color:var(--muted);
+    text-transform:uppercase;
+  }
+  .termbar .sessao{color:var(--texto)}
+  .termbar .sessao b{color:var(--fosforo); font-weight:700}
+  .termbar .dir{color:var(--muted-2)}
+  .termbar .stats{display:inline-flex; flex-wrap:wrap; gap:4px 16px}
+  .termbar .stats b{color:var(--fosforo); font-weight:700}
+  .ponto{display:inline-block; width:8px; height:8px; background:var(--fosforo);
+    margin-right:6px; vertical-align:1px; animation:pisca 1.6s steps(1) infinite}
+  @keyframes pisca{50%{opacity:.15}}
+  .cursor{display:inline-block; width:.58em; height:1em; margin-left:.12em;
+    background:var(--fosforo); vertical-align:-.12em;
+    animation:pisca 1.05s steps(1) infinite}
+
+  /* ---------- topo ---------- */
+  header.topo{margin-bottom:6px}
+  .prompt{margin:0 0 8px; color:var(--muted); font-size:.85rem}
+  .prompt .user{color:var(--fosforo); font-weight:700}
+  .prompt .cmd{color:var(--texto)}
+  .kicker{margin:0 0 4px; font-size:.74rem; font-weight:700;
+    letter-spacing:.24em; text-transform:uppercase; color:var(--fosforo-dim)}
+  h1{margin:0; font-size:clamp(2rem,5vw,3.1rem); line-height:1.05;
+    letter-spacing:.04em; font-weight:800; color:var(--fosforo);
+    text-transform:uppercase; text-shadow:0 0 14px rgba(51,255,102,.35)}
+  h1 .sub-titulo{display:block; font-size:clamp(.95rem,2.2vw,1.25rem);
+    letter-spacing:.32em; color:var(--texto); font-weight:700;
+    text-shadow:none; margin-top:6px}
+  .sub{margin:14px 0 0; color:var(--muted); max-width:86ch; font-size:.92rem}
+  .sub::before{content:"// "; color:var(--fosforo-dim); font-weight:700}
+  .status{
+    display:inline-flex; align-items:center; gap:8px; margin-top:14px;
+    padding:5px 12px; border:1px solid var(--borda-forte);
+    background:rgba(51,255,102,.06); font-size:.76rem; font-weight:700;
+    letter-spacing:.12em; text-transform:uppercase; color:var(--fosforo);
+  }
+  .status .ponto{margin-right:0}
+
+  /* ---------- regras: tabela de detecções ---------- */
+  .regras{display:grid; grid-template-columns:repeat(5,1fr); gap:0;
+    margin:20px 0 18px; border:1px solid var(--borda); background:var(--painel)}
+  .regra-chip{
+    padding:10px 12px 9px; border-left:1px solid var(--borda-fraca);
+    border-top:2px solid var(--cor,var(--fosforo));
+    font-size:.78rem; color:var(--muted); line-height:1.45;
+  }
+  .regra-chip:first-child{border-left:0}
+  .regra-chip .rid{display:block; color:var(--cor,var(--fosforo));
+    font-weight:800; letter-spacing:.14em; font-size:.72rem}
+  .regra-chip strong{display:block; color:var(--texto); font-weight:700;
+    text-transform:uppercase; letter-spacing:.04em; font-size:.8rem}
+  .regra-chip:hover{background:rgba(51,255,102,.05)}
+
+  /* ---------- painéis ---------- */
+  .grade{display:grid; grid-template-columns:1.55fr 1fr; gap:16px; align-items:stretch}
+  .card{
+    background:var(--painel); border:1px solid var(--borda);
+    padding:18px; position:relative;
+  }
+  .card:hover{border-color:var(--borda-forte)}
+  .card h2, section.bloco > h2{
+    margin:-18px -18px 14px; padding:9px 14px;
+    background:var(--cabeca); border-bottom:1px solid var(--borda);
+    font-size:.84rem; font-weight:800; letter-spacing:.18em;
+    text-transform:uppercase; color:var(--fosforo);
+    display:flex; align-items:center; gap:10px;
+  }
+  .card h2 .prompt-simbolo{color:var(--fosforo-claro)}
+  .head-tag{margin-left:auto; color:var(--muted-2); font-size:.7rem;
+    letter-spacing:.14em; font-weight:700}
+  .card .dica{margin:0 0 14px; color:var(--muted); font-size:.86rem}
+  section.bloco{margin-top:18px}
+  section.bloco:not(.card){border:1px solid var(--borda);
+    background:var(--painel); padding:18px}
+  section.bloco > h2{font-size:.84rem}
+  section.bloco > .dica{color:var(--muted); margin:-4px 0 14px; font-size:.86rem}
+
+  textarea{
+    width:100%; min-height:196px; resize:vertical; padding:12px 14px;
+    background:#010301; color:#a7f3b8; caret-color:var(--fosforo);
+    border:1px solid var(--borda); font-family:var(--mono);
+    font-size:.84rem; line-height:1.65;
+  }
+  textarea::placeholder{color:var(--muted-2)}
+  textarea:focus{outline:none; border-color:var(--fosforo);
+    box-shadow:0 0 0 1px var(--fosforo), 0 0 18px rgba(51,255,102,.14) inset}
+  .contador{display:flex; justify-content:space-between; gap:12px;
+    margin:8px 0 0; color:var(--muted-2); font-size:.76rem;
+    letter-spacing:.04em; font-variant-numeric:tabular-nums}
+
+  .acoes{display:flex; flex-wrap:wrap; gap:10px; margin-top:14px}
+  button,.btn{
+    appearance:none; cursor:pointer; font-family:var(--mono); font-weight:800;
+    font-size:.82rem; letter-spacing:.1em; text-transform:uppercase;
+    padding:11px 20px; text-decoration:none;
+    display:inline-flex; align-items:center; gap:8px;
+  }
+  button:active,.btn:active{transform:translate(2px,2px); box-shadow:none !important}
+  .btn-primario{color:#021207; background:var(--fosforo);
+    border:1px solid var(--fosforo); box-shadow:3px 3px 0 #14532d}
+  .btn-primario:hover{background:var(--fosforo-claro)}
+  .btn-fantasma{color:var(--fosforo); background:transparent;
+    border:1px solid var(--borda-forte)}
+  .btn-fantasma:hover{background:rgba(51,255,102,.12);
+    border-color:var(--fosforo); color:var(--fosforo-claro)}
+  a.btn-fantasma:hover{text-decoration:none}
+  .btn-fantasma .tag{font-size:.66rem; font-weight:800; letter-spacing:.1em;
+    text-transform:uppercase; color:#1a1002; background:var(--ambar);
+    padding:2px 7px}
+
+  /* ---------- upload ---------- */
+  .dropzone{
+    position:relative; display:grid; place-items:center; text-align:center;
+    gap:5px; min-height:196px; padding:22px 18px; cursor:pointer;
+    border:1.5px dashed var(--borda-forte);
+    background:
+      repeating-linear-gradient(45deg, rgba(51,255,102,.025) 0 10px,
+        transparent 10px 20px),
+      #010301;
+  }
+  .dropzone:hover,.dropzone.arrastando{border-color:var(--fosforo);
+    background:rgba(51,255,102,.07)}
+  .dropzone .icone{font-size:1.7rem; line-height:1; color:var(--fosforo-dim);
+    font-weight:800}
+  .dropzone:hover .icone,.dropzone.arrastando .icone{color:var(--fosforo)}
+  .dropzone strong{font-size:.92rem; text-transform:uppercase;
+    letter-spacing:.08em; color:var(--texto)}
+  .dropzone span{color:var(--muted); font-size:.82rem}
+  .dropzone .arquivo-nome{color:var(--ambar); font-size:.84rem;
+    word-break:break-all}
+  .dropzone input[type=file]{position:absolute; inset:0; opacity:0;
+    cursor:pointer; width:100%; height:100%}
+  .upload-acao{margin-top:14px; display:flex}
+  .upload-acao button{flex:1; justify-content:center}
+
+  /* ---------- estado vazio / passos ---------- */
+  .vazio{display:grid; grid-template-columns:auto 1fr; gap:24px; align-items:center}
+  .vazio .radar{width:118px; height:118px; flex:0 0 auto}
+  .vazio h3{margin:0 0 6px; font-size:1rem; text-transform:uppercase;
+    letter-spacing:.1em; color:var(--fosforo)}
+  .vazio p{margin:0; color:var(--muted); max-width:74ch; font-size:.9rem}
+  .vazio strong{color:var(--texto)}
+  .passos{display:grid; grid-template-columns:repeat(3,1fr); gap:0;
+    margin-top:18px; border:1px solid var(--borda-fraca)}
+  .passo{padding:14px 16px; border-left:1px solid var(--borda-fraca);
+    background:var(--painel-2)}
+  .passo:first-child{border-left:0}
+  .passo b{display:block; color:var(--fosforo); font-size:.78rem;
+    letter-spacing:.16em; margin-bottom:7px}
+  .passo strong{display:block; margin-bottom:4px; text-transform:uppercase;
+    letter-spacing:.05em; font-size:.86rem}
+  .passo span{color:var(--muted); font-size:.85rem}
+
+  /* ---------- resultado ---------- */
+  .kpis{display:grid; grid-template-columns:repeat(4,1fr); gap:0;
+    margin:0 0 16px; border:1px solid var(--borda-fraca)}
+  .kpi{padding:14px 16px; border-left:1px solid var(--borda-fraca);
+    background:var(--painel-2)}
+  .kpi:first-child{border-left:0}
+  .kpi .rotulo{font-size:.68rem; font-weight:800; letter-spacing:.18em;
+    text-transform:uppercase; color:var(--muted-2)}
+  .kpi .rotulo::before{content:"[ "; color:var(--fosforo-dim)}
+  .kpi .rotulo::after{content:" ]"; color:var(--fosforo-dim)}
+  .kpi .valor{margin-top:5px; font-size:2rem; font-weight:800; line-height:1;
+    color:var(--fosforo); font-variant-numeric:tabular-nums;
+    text-shadow:0 0 12px rgba(51,255,102,.3)}
+  .kpi .valor.pequeno{font-size:1.3rem; padding-top:7px;
+    text-transform:uppercase; letter-spacing:.06em}
+  .kpi .extra{margin-top:6px; color:var(--muted); font-size:.8rem}
+  .kpi.destaque{box-shadow:inset 3px 0 0 var(--ambar);
+    background:rgba(255,176,0,.045)}
+  .kpi.destaque .valor{color:var(--ambar);
+    text-shadow:0 0 12px rgba(255,176,0,.3)}
+  .valor.critico{color:var(--critico); text-shadow:0 0 12px rgba(255,49,49,.4)}
+  .valor.alto{color:var(--alto); text-shadow:none}
+  .valor.medio{color:var(--medio); text-shadow:none}
+  .valor.baixo{color:var(--baixo); text-shadow:none}
+  .valor.limpo{color:var(--ok)}
+
+  .graficos{display:grid; grid-template-columns:1fr 1fr; gap:16px;
+    margin-bottom:16px}
+  .grafico-card{padding:16px 18px; background:#030603}
+  .grafico-card svg{width:100%; height:auto; display:block}
+
+  .alertas{display:grid; gap:0; border:1px solid var(--borda-fraca)}
+  .alerta{
+    --cor:var(--alto);
+    display:flex; gap:14px; align-items:flex-start; padding:13px 16px;
+    border-top:1px solid var(--borda-fraca);
+    border-left:3px solid var(--cor); background:var(--painel-2);
+    animation:entra .3s steps(6) both;
+  }
+  .alerta:first-child{border-top:0}
+  .alerta:hover{background:rgba(51,255,102,.045)}
+  .alerta.critico{--cor:var(--critico); background:rgba(255,49,49,.05)}
+  .alerta.alto{--cor:var(--alto)}
+  .alerta.medio{--cor:var(--medio)}
+  .alerta.baixo{--cor:var(--baixo)}
+  @keyframes entra{from{opacity:0}to{opacity:1}}
+  .badge{
+    flex:0 0 auto; display:inline-flex; align-items:center; gap:7px;
+    margin-top:1px; padding:3px 9px; font-size:.7rem; font-weight:800;
+    letter-spacing:.14em; text-transform:uppercase; color:var(--cor);
+    border:1px solid var(--cor);
+    background:color-mix(in srgb, var(--cor) 12%, transparent);
+  }
+  .badge i{width:7px; height:7px; background:var(--cor); flex:0 0 auto}
+  .alerta.critico .badge i{animation:pisca .8s steps(1) infinite}
+  .alerta .corpo{min-width:0}
+  .alerta .cabeca{display:flex; flex-wrap:wrap; align-items:center;
+    gap:6px 12px; margin-bottom:2px}
+  .alerta .nome{font-weight:800; text-transform:uppercase;
+    letter-spacing:.05em; font-size:.88rem}
+  .alerta .regra{font-size:.78rem; color:var(--muted);
+    border:1px solid var(--borda); padding:0 6px; background:#010301}
+  .alerta .ip{font-size:.84rem; color:var(--ip)}
+  .alerta .detalhe{color:var(--muted); font-size:.88rem; overflow-wrap:anywhere}
+
+  .limpo{
+    display:flex; gap:16px; align-items:center; padding:18px;
+    border:1px solid var(--fosforo-dim); background:rgba(51,255,102,.05);
+  }
+  .limpo .icone{font-size:1.6rem; font-weight:800; color:var(--fosforo)}
+  .limpo strong{display:block; font-size:.98rem; text-transform:uppercase;
+    letter-spacing:.08em; color:var(--fosforo)}
+  .limpo span{color:var(--muted); font-size:.88rem}
+
+  .exportar{display:flex; flex-wrap:wrap; align-items:center; gap:10px;
+    margin:16px 0 0; padding-top:16px; border-top:1px dashed var(--borda);
+    font-weight:800; text-transform:uppercase; letter-spacing:.1em;
+    font-size:.82rem}
+  .exportar .btn{padding:8px 15px; font-size:.78rem}
+  .exportar .fmt{font-size:.7rem; color:var(--muted-2); font-weight:700;
+    text-transform:none; letter-spacing:.02em}
+
+  /* ---------- histórico: linhas de log ---------- */
+  .historico-lista{display:grid; gap:0; border:1px solid var(--borda-fraca)}
+  .hist-item{
+    display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px;
+    padding:10px 14px; border-top:1px solid var(--borda-fraca);
+    background:var(--painel-2); font-size:.86rem;
+  }
+  .hist-item:first-child{border-top:0}
+  .hist-item:hover{background:rgba(51,255,102,.05)}
+  .hist-item time{color:var(--fosforo-dim); font-variant-numeric:tabular-nums}
+  .hist-item .meta{color:var(--muted)}
+  .hist-item .regras-txt{color:var(--muted-2); font-size:.8rem;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    max-width:340px}
+  .hist-item .qtd{margin-left:auto; display:inline-flex;
+    align-items:center; gap:12px}
+  .pill-alertas{font-size:.74rem; font-weight:800; letter-spacing:.08em;
+    padding:2px 9px; text-transform:uppercase; color:var(--ambar);
+    border:1px solid var(--ambar); background:rgba(255,176,0,.08)}
+  .pill-alertas.zero{color:var(--fosforo); border-color:var(--fosforo-dim);
+    background:rgba(51,255,102,.07)}
+  .hist-item a.rel{font-weight:700; font-size:.85rem}
+  .hist-vazio{text-align:center; color:var(--muted); padding:26px;
+    border:1px dashed var(--borda)}
+
+  footer{margin-top:26px; padding-top:14px; border-top:1px solid var(--borda);
+    color:var(--muted-2); font-size:.78rem; display:flex; flex-wrap:wrap;
+    gap:6px 20px; justify-content:space-between; letter-spacing:.03em}
+
+  @media (max-width:980px){
+    .regras{grid-template-columns:repeat(2,1fr)}
+    .regra-chip{border-top:1px solid var(--borda-fraca);
+      box-shadow:inset 3px 0 0 var(--cor,var(--fosforo))}
+  }
+  @media (max-width:900px){
+    .grade{grid-template-columns:1fr}
+    .graficos{grid-template-columns:1fr}
+    .kpis{grid-template-columns:repeat(2,1fr)}
+    .kpi{border-top:1px solid var(--borda-fraca)}
+    .passos{grid-template-columns:1fr}
+    .passo{border-left:0; border-top:1px solid var(--borda-fraca)}
+    .passo:first-child{border-top:0}
+  }
+  @media (max-width:560px){
+    .wrap{padding:12px 12px 36px}
+    .regras{grid-template-columns:1fr}
+    .card{padding:14px}
+    .card h2, section.bloco > h2{margin:-14px -14px 12px}
+    section.bloco:not(.card){padding:14px}
+    .vazio{grid-template-columns:1fr}
+    .alerta{flex-direction:column; gap:8px}
+    .acoes{flex-direction:column}
+    .acoes button{width:100%; justify-content:center}
+    .hist-item .qtd{margin-left:0}
+    .termbar{font-size:.7rem}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation-duration:.01ms !important;
+      animation-iteration-count:1 !important;
+      transition-duration:.01ms !important; scroll-behavior:auto !important}
+    .cursor,.ponto{animation:none !important}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="termbar" aria-label="Status do console">
+    <span class="sessao"><b>soc@mini-siem</b><span class="dir">:~/triagem-autenticacao</span></span>
+    <span class="stats">
+      <span><span class="ponto"></span>engine <b>online</b></span>
+      <span>regras <b>05</b></span>
+      <span>historico <b>sqlite</b></span>
+      <span>modo <b>triagem n1</b></span>
+    </span>
+  </div>
+
+  <header class="topo">
+    <p class="prompt"><span class="user">soc@mini-siem</span>:~$ <span class="cmd">./mini-siem --analisar-auth-log</span></p>
+    <p class="kicker">// Security Operations · Triagem de autenticação</p>
+    <h1>Mini-SIEM<span class="cursor" aria-hidden="true"></span>
+      <span class="sub-titulo">Analisador de Logs</span></h1>
+    <p class="sub">Cole logs de servidor/autenticação ou envie um arquivo <code>.log</code>/<code>.txt</code>
+    e detecte força bruta, usuário inexistente sendo testado, sucesso após muitas
+    falhas (possível comprometimento) e acesso de madrugada — com severidade,
+    gráfico e relatório exportável, igual à triagem de um analista SOC N1.</p>
+    <span class="status"><span class="ponto"></span>[ motor de regras ativo · 5 detecções ]</span>
+  </header>
+
+  <nav class="regras" aria-label="Regras de detecção">
+    <span class="regra-chip" style="--cor:#ff9500"><span class="rid">R-01</span><strong>Força bruta</strong>≥5 falhas/IP</span>
+    <span class="regra-chip" style="--cor:#ffe600"><span class="rid">R-02</span><strong>Falhas repetidas</strong>3–4 falhas/IP</span>
+    <span class="regra-chip" style="--cor:#00d5ff"><span class="rid">R-03</span><strong>Usuário inexistente</strong>enumeração testada</span>
+    <span class="regra-chip" style="--cor:#ff3131"><span class="rid">R-04</span><strong>Sucesso após falhas</strong>possível comprometimento</span>
+    <span class="regra-chip" style="--cor:#33ff66"><span class="rid">R-05</span><strong>Acesso de madrugada</strong>00h–05h59</span>
+  </nav>
+
+  <main>
+    <div class="grade">
+      <section class="card" aria-labelledby="titulo-colar">
+        <h2 id="titulo-colar"><span class="prompt-simbolo">&gt;_</span> [01] Colar logs
+          <span class="head-tag">stdin</span></h2>
+        <p class="dica">Log de SSH, autenticação ou servidor — uma tentativa por linha já basta pro motor correlacionar por IP.</p>
+        <form method="post" action="/analisar2" id="form-logs">
+          <label for="logs" style="position:absolute;left:-9999px">Logs para analisar</label>
+          <textarea name="logs" id="logs" spellcheck="false"
+            placeholder="cole os logs aqui...&#10;&#10;ex.: Dec 18 02:14:01 servidor sshd[123]: Failed password for invalid user admin from 203.0.113.40 port 51234 ssh2"></textarea>
+          <div class="contador"><span id="contador">0 linhas · 0 caracteres</span><span>histórico → SQLite</span></div>
+          <div class="acoes">
+            <button type="submit" class="btn-primario">&gt; Analisar logs</button>
+            <button type="button" class="btn-fantasma" id="btn-exemplo">Testar com exemplo de ataque <span class="tag">1 clique</span></button>
+            <button type="button" class="btn-fantasma" id="btn-limpar">Limpar</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="titulo-upload">
+        <h2 id="titulo-upload"><span class="prompt-simbolo">&gt;_</span> [02] Enviar arquivo
+          <span class="head-tag">upload</span></h2>
+        <p class="dica">Arquivo <code>.log</code> ou <code>.txt</code>, até 5 MB. Arrasta e solta aqui ou clica pra escolher.</p>
+        <form method="post" action="/analisar-arquivo" enctype="multipart/form-data" id="form-arquivo">
+          <label class="dropzone" id="dropzone">
+            <span class="icone" aria-hidden="true">[ ↑ ]</span>
+            <strong>Solte o arquivo aqui</strong>
+            <span>ou clique para selecionar · .log / .txt</span>
+            <span class="arquivo-nome" id="arquivo-nome"></span>
+            <input type="file" name="arquivo" id="arquivo" accept=".log,.txt" required aria-label="Arquivo de log">
+          </label>
+          <div class="upload-acao">
+            <button type="submit" class="btn-primario">&gt; Enviar e analisar</button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    {% if resultado %}
+    {% set nomes_nivel = {'critico':'Crítico','alto':'Alto','medio':'Médio','baixo':'Baixo'} %}
+    {% set nomes = {
+      'forca_bruta':'Força bruta',
+      'falhas_repetidas':'Falhas repetidas',
+      'usuario_inexistente':'Usuário inexistente testado',
+      'sucesso_apos_falhas':'Sucesso após muitas falhas',
+      'acesso_madrugada':'Acesso de madrugada'
+    } %}
+    <section class="bloco" id="resultado" aria-labelledby="titulo-resultado">
+      <h2 id="titulo-resultado"><span class="prompt-simbolo">&gt;_</span> [03] Resultado{% if arquivo_nome %} — <code>{{ arquivo_nome }}</code>{% endif %}
+        <span class="head-tag">output</span></h2>
+      <p class="dica">{{ resultado.total_linhas }} linhas analisadas · {{ resultado.eventos|length }} eventos · {{ resultado.alertas|length }} alertas — ordenados do mais grave pro mais leve.</p>
+
+      <div class="kpis">
+        <div class="kpi"><div class="rotulo">Linhas analisadas</div><div class="valor">{{ resultado.total_linhas }}</div><div class="extra">linhas não vazias do log</div></div>
+        <div class="kpi"><div class="rotulo">Eventos</div><div class="valor">{{ resultado.eventos|length }}</div><div class="extra">falhas, sucessos e enumerações</div></div>
+        <div class="kpi destaque"><div class="rotulo">Alertas</div><div class="valor">{{ resultado.alertas|length }}</div><div class="extra">detecções do motor de regras</div></div>
+        {% if resultado.alertas_ordenados %}
+        <div class="kpi"><div class="rotulo">Severidade máxima</div>
+          <div class="valor pequeno {{ resultado.alertas_ordenados[0].nivel }}">{{ nomes_nivel.get(resultado.alertas_ordenados[0].nivel, resultado.alertas_ordenados[0].nivel) }}</div>
+          <div class="extra">{{ nomes.get(resultado.alertas_ordenados[0].regra, resultado.alertas_ordenados[0].regra) }}</div></div>
+        {% else %}
+        <div class="kpi"><div class="rotulo">Severidade máxima</div><div class="valor pequeno limpo">limpo</div><div class="extra">nenhuma regra disparou</div></div>
+        {% endif %}
+      </div>
+
+      <div class="graficos">
+        <div class="card grafico-card">{{ resultado.graficos.por_regra|safe }}</div>
+        <div class="card grafico-card">{{ resultado.graficos.por_nivel|safe }}</div>
+      </div>
+
+      {% if resultado.alertas %}
+      <div class="alertas">
+        {% for a in resultado.alertas_ordenados %}
+        <article class="alerta {{ a.nivel }}" style="animation-delay:{{ loop.index0 * 70 }}ms">
+          <span class="badge"><i></i>{{ nomes_nivel.get(a.nivel, a.nivel)|upper }}</span>
+          <div class="corpo">
+            <div class="cabeca">
+              <span class="nome">{{ nomes.get(a.regra, a.regra) }}</span>
+              <span class="regra">{{ a.regra }}</span>
+              <span class="ip">src={{ a.ip }}</span>
+              {% if a.usuario %}<span class="ip">user={{ a.usuario }}</span>{% endif %}
+            </div>
+            <div class="detalhe">{{ a.detalhe }}</div>
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="limpo">
+        <span class="icone" aria-hidden="true">[OK]</span>
+        <div><strong>Nenhum alerta. Log limpo.</strong>
+        <span>Nenhuma das 5 regras disparou nesse log — sem força bruta, enumeração ou acesso fora de hora.</span></div>
+      </div>
+      {% endif %}
+
+      {% if analise_id %}
+      <p class="exportar">Exportar relatório:
+        <a class="btn btn-fantasma" href="/exportar/{{ analise_id }}?formato=html">[ HTML ] <span class="fmt">com gráficos</span></a>
+        <a class="btn btn-fantasma" href="/exportar/{{ analise_id }}?formato=csv">[ CSV ] <span class="fmt">planilha</span></a>
+        <a class="btn btn-fantasma" href="/exportar/{{ analise_id }}?formato=json">[ JSON ] <span class="fmt">API</span></a>
+      </p>
+      {% endif %}
+    </section>
+    {% else %}
+    <section class="bloco card" aria-labelledby="titulo-vazio">
+      <h2><span class="prompt-simbolo">&gt;_</span> [03] Triagem
+        <span class="head-tag">aguardando input</span></h2>
+      <div class="vazio">
+        <svg class="radar" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+          <rect x="4" y="4" width="112" height="112" stroke="#1c4423"/>
+          <circle cx="60" cy="60" r="48" stroke="rgba(51,255,102,.35)"/>
+          <circle cx="60" cy="60" r="32" stroke="rgba(51,255,102,.25)"/>
+          <circle cx="60" cy="60" r="16" stroke="rgba(51,255,102,.18)"/>
+          <path d="M60 12v96M12 60h96" stroke="rgba(51,255,102,.14)"/>
+          <path d="M60 60 L94 26 A48 48 0 0 0 60 12 Z" fill="rgba(51,255,102,.14)"/>
+          <rect x="80" y="38" width="5" height="5" fill="#ff3131"/>
+          <rect x="42" y="76" width="4" height="4" fill="#ffb000"/>
+          <rect x="58" y="58" width="4" height="4" fill="#33ff66"/>
+        </svg>
+        <div>
+          <h3 id="titulo-vazio">&gt; aguardando logs pra triagem<span class="cursor" aria-hidden="true"></span></h3>
+          <p>Nenhuma análise nesta tela ainda. Cola um log, envia o arquivo — ou aperta
+          <strong>“Testar com exemplo de ataque”</strong> e vê em 1 clique um IP enumerando
+          usuários de madrugada, forçando a senha e conseguindo entrar: alerta
+          <strong>crítico</strong> de possível comprometimento.</p>
+        </div>
+      </div>
+      <div class="passos">
+        <div class="passo"><b>[ PASSO 01 ]</b><strong>Entra o log</strong><span>Colado no painel ou upload <code>.log</code>/<code>.txt</code> de até 5 MB.</span></div>
+        <div class="passo"><b>[ PASSO 02 ]</b><strong>Motor correlaciona</strong><span>Eventos agrupados por IP, ordem do log respeitada, 5 regras com severidade.</span></div>
+        <div class="passo"><b>[ PASSO 03 ]</b><strong>Sai o relatório</strong><span>Alertas ordenados, gráficos por regra e nível, exportação HTML/CSV/JSON.</span></div>
+      </div>
+    </section>
+    {% endif %}
+
+    {% if historico is defined %}
+    <section class="bloco" aria-labelledby="titulo-historico">
+      <h2 id="titulo-historico"><span class="prompt-simbolo">&gt;_</span> [04] Histórico de análises
+        <span class="head-tag">sqlite · últimas 20</span></h2>
+      <p class="dica">Últimas análises salvas no SQLite — cada uma com relatório exportável.</p>
+      {% if historico %}
+      <div class="historico-lista">
+        {% for h in historico %}
+        <div class="hist-item">
+          <time>[{{ h.quando[:16].replace('T', ' ') if h.quando else '' }}]</time>
+          <span class="meta">{{ h.linhas }} linhas · {{ h.eventos }} eventos</span>
+          {% if h.detalhe %}<span class="regras-txt" title="{{ h.detalhe }}">{{ h.detalhe }}</span>{% endif %}
+          <span class="qtd">
+            <span class="pill-alertas{% if not h.alertas %} zero{% endif %}">{{ h.alertas }} alerta{% if h.alertas != 1 %}s{% endif %}</span>
+            {% if h.id %}<a class="rel" href="/exportar/{{ h.id }}?formato=html">relatório →</a>{% endif %}
+          </span>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="hist-vazio">
+        // nenhuma análise salva ainda — a primeira aparece aqui assim que você analisar um log.
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
+  </main>
+
+  <footer>
+    <span>// mini-siem · python + fastapi + jinja2 + sqlite · gráfico svg gerado no servidor, sem biblioteca pesada</span>
+    <span>api → <a href="/docs">/docs</a> · saúde → <a href="/saude">/saude</a></span>
+  </footer>
+</div>
+
+<script>
+(function(){
+  var area = document.getElementById('logs');
+  var contador = document.getElementById('contador');
+  function atualizar(){
+    var texto = area.value;
+    var linhas = texto.split('\n').filter(function(l){ return l.trim(); }).length;
+    contador.textContent = linhas + (linhas === 1 ? ' linha' : ' linhas') +
+      ' · ' + texto.length + ' caracteres';
+  }
+  area.addEventListener('input', atualizar);
+  atualizar();
+
+  document.getElementById('btn-limpar').addEventListener('click', function(){
+    area.value = ''; atualizar(); area.focus();
+  });
+
+  // Exemplo realista: enumeração + força bruta de madrugada e, no fim, o
+  // atacante ENTRA — dispara crítico (sucesso_apos_falhas) e os demais.
+  var exemplo = [
+    'Dec 18 02:14:01 servidor sshd[101]: Failed password for invalid user admin from 203.0.113.40 port 51234 ssh2',
+    'Dec 18 02:14:04 servidor sshd[101]: Failed password for invalid user root from 203.0.113.40 port 51240 ssh2',
+    'Dec 18 02:14:07 servidor sshd[101]: Failed password for invalid user oracle from 203.0.113.40 port 51246 ssh2',
+    'Dec 18 02:14:10 servidor sshd[101]: Failed password for invalid user teste from 203.0.113.40 port 51252 ssh2',
+    'Dec 18 02:14:13 servidor sshd[101]: Failed password for invalid user suporte from 203.0.113.40 port 51258 ssh2',
+    'Dec 18 02:14:16 servidor sshd[101]: Failed password for invalid user backup from 203.0.113.40 port 51264 ssh2',
+    'Dec 18 02:14:19 servidor sshd[101]: Failed password for invalid user deploy from 203.0.113.40 port 51270 ssh2',
+    'Dec 18 02:14:22 servidor sshd[101]: Failed password for invalid user postgres from 203.0.113.40 port 51276 ssh2',
+    'Dec 18 02:14:25 servidor sshd[101]: Failed password for invalid user usuario from 203.0.113.40 port 51282 ssh2',
+    'Dec 18 02:14:28 servidor sshd[101]: Failed password for invalid user admin from 203.0.113.40 port 51288 ssh2',
+    'Dec 18 02:14:31 servidor sshd[101]: Failed password for victor from 203.0.113.40 port 51294 ssh2',
+    'Dec 18 02:15:02 servidor sshd[101]: Accepted password for victor from 203.0.113.40 port 51300 ssh2',
+    'Dec 18 09:32:10 servidor sshd[140]: Accepted password for victor from 192.168.0.10 port 60122 ssh2',
+    'Dec 18 09:40:55 servidor sshd[141]: Failed password for victor from 192.168.0.10 port 60130 ssh2'
+  ].join('\n');
+
+  document.getElementById('btn-exemplo').addEventListener('click', function(){
+    area.value = exemplo;
+    atualizar();
+    document.getElementById('form-logs').requestSubmit();
+  });
+
+  // Upload: nome do arquivo + destaque ao arrastar.
+  var input = document.getElementById('arquivo');
+  var nome = document.getElementById('arquivo-nome');
+  var zona = document.getElementById('dropzone');
+  input.addEventListener('change', function(){
+    nome.textContent = input.files.length ? input.files[0].name : '';
+  });
+  ['dragenter','dragover'].forEach(function(ev){
+    zona.addEventListener(ev, function(e){ e.preventDefault(); zona.classList.add('arrastando'); });
+  });
+  ['dragleave','drop'].forEach(function(ev){
+    zona.addEventListener(ev, function(e){ e.preventDefault(); zona.classList.remove('arrastando'); });
+  });
+  zona.addEventListener('drop', function(e){
+    if (e.dataTransfer.files.length){
+      input.files = e.dataTransfer.files;
+      nome.textContent = input.files[0].name;
+    }
+  });
+
+  // Depois de analisar, rola direto pro resultado.
+  var resultado = document.getElementById('resultado');
+  if (resultado) resultado.scrollIntoView({behavior:'smooth', block:'start'});
+})();
+</script>
+</body>
+</html>
